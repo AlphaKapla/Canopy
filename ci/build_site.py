@@ -50,6 +50,7 @@ PAGES = [
     ("docs/editor.md", "editor.html", "Editing a model", "Authoring"),
     ("docs/riskspectrum-import.md", "riskspectrum-import.html", "RiskSpectrum import",
      "Authoring"),
+    ("docs/saphire-import.md", "saphire-import.html", "SAPHIRE import", "Authoring"),
     ("docs/quantification.md", "quantification.html", "Quantification", "Tools"),
     ("docs/visualization.md", "visualization.html", "Visualisation", "Tools"),
     ("docs/ci.md", "ci.html", "The CI pipeline", "Tools"),

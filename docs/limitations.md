@@ -316,6 +316,26 @@ repair-time, test-duration or first-test terms is emitted as a point value
 `rate-periodic-test`) with a warning; normal, log-uniform, histogram and
 discrete distributions are dropped to point values with a warning.
 
+**SAPHIRE import covers fault trees, and is verified on hand-built
+files.** `ci/import_saphire.py` reads a MAR-D export's fault tree logic,
+basic events and descriptions
+([saphire-import.md](saphire-import.md)); `ci/export_saphire.py` writes
+the same files back, and the round trip is a fixed point. Event trees,
+sequences, end states, change sets, recovery rules, compound events and
+phases are **refused**, not dropped: a SAPHIRE project is imported as its
+fault trees or not at all, so a whole-model import still waits on the
+event-tree side. Calculation types V, C, I, S, E, G and H and the
+uncertainty types with no Canopy equivalent (normal, Dirichlet,
+chi-squared, exponential, histogram, maximum entropy, seismic lognormal,
+constrained non-informative, triangular) are refused for the same reason.
+The fixtures are written from the published layouts (NUREG/CR-6952 Vol. 7,
+Appendix B), not exported by SAPHIRE, and no imported model has been
+quantified side by side with SAPHIRE; two readings of the format — the
+uncertainty of calculation types 3, 5 and 7 belonging to the failure
+rate, and a gate name identifying one gate across a project — are
+interpretations to confirm on a real export. CAFTA import has not been
+started.
+
 **Templates cover basic events only.** `templates/` (FR-41) generates
 basic events from component types; gates, CCF groups, parameters, event
 trees and whole modules are written by hand — so identical trains and
