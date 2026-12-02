@@ -6,6 +6,17 @@ FR-*/NFR-* and anomaly IDs D-*/F-* below refer to that report).
 
 ## Unreleased
 
+- Narrower truncated bounds at full scope (FR-70). The upper bound on the
+  retained cut-set union is now the min-cut bound over *blocks* of cut
+  sets whose own unions are computed exactly, instead of over single cut
+  sets: association makes it valid for any partition, and blocks
+  internalise the overlap between cut sets that share events, which the
+  old bound ignored. On the synthetic full-scope benchmark (40,000 basic
+  events, cut-off 1e-8) the bracket on that union goes from 2.8% to 0.7%
+  and the total width from 6.6% to 4.5%, for about a quarter more time;
+  what remains is the truncation error itself. Exact results are
+  untouched.
+
 - Event trees are culled to the viewport like fault trees (FR-69). The
   viewer lays the tree out whole from its sequence table and puts only
   the chips, branch points, headers and branch lines that meet the

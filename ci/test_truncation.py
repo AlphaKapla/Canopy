@@ -168,18 +168,27 @@ def main() -> int:
                   f"{j['probability_upper_bound']}, {j['cut_sets_outside_lower_bound']})")
         # at cut-off 0 (all three retained, P(R) = exact 0.06976): Bonferroni
         # 0.071 − (P(D,A,B) 0.001 + P(D,A,C) 0.00005 + P(A,B,C) 0.0002) =
-        # 0.06975 <= 0.06976; min-cut upper bound 1 − 0.95 x 0.98 x 0.999 =
-        # 0.069931; nothing lost, so these are the bounds on P(top)
+        # 0.06975 <= 0.06976; nothing lost, so these are the bounds on
+        # P(top). The min-cut upper bound over the three cut sets alone is
+        # 1 − 0.95 x 0.98 x 0.999 = 0.069931. FR-70 puts {A,B} and {A,C},
+        # which share A, in one block and {D}, which shares nothing, in
+        # another; both unions are exact and the two blocks are independent,
+        # so the upper bound is P(R) = 0.06976 itself, with the lower bound
+        # still the Bonferroni one (the union does not fit the 1-node lower
+        # budget).
         j = trunc(d, "0", "--upper-budget", "0", "--lower-budget", "1")
         if j:
             check(j["lower_bound_method"] == "bonferroni"
                   and close(j["probability_lower_bound"], 0.06975)
-                  and close(j["probability_upper_bound"], 0.069931)
+                  and close(j["probability_upper_bound"], 0.06976)
+                  and j["retained_upper_method"] == "blocks"
+                  and j["retained_upper_blocks"] == {"blocks": 2, "exact": 2}
                   and j["truncation_error_bound"] == 0.0 and j["upper_bound_method"] == "sum"
                   and j["probability_lower_bound"] <= exact <= j["probability_upper_bound"],
-                  f"--lower-budget 1 at 0: [Bonferroni 0.06975, min-cut 0.069931] around exact "
-                  f"0.06976 ({j['probability_lower_bound']}, {j['probability_upper_bound']}, "
-                  f"{j['upper_bound_method']})")
+                  f"--lower-budget 1 at 0: [Bonferroni 0.06975, blocks 0.06976 = the exact "
+                  f"union, under the min-cut bound 0.069931] ({j['probability_lower_bound']}, "
+                  f"{j['probability_upper_bound']}, {j['upper_bound_method']}, "
+                  f"{j.get('retained_upper_blocks')})")
         # FR-56, the partial union: top = A ∨ (2 of B..F), P(A) = 0.3, the
         # others 0.5. MCS {A} 0.3 and the 10 pairs of B..F, 0.25 each.
         # exact: 1 − 0.7 x P(at most one of five) = 1 − 0.7 x 6/32 = 0.86875.
@@ -189,7 +198,10 @@ def main() -> int:
         # sharing an event) + 15 x 0.0625 (disjoint pairs) = 5.4375: −2.6375.
         # Single: 0.3. Min-cut upper: 1 − 0.7 x 0.75^10 = 0.96058053970...;
         # the partial upper 0.3 + 2.5 is larger. The partial bound is listed
-        # first and ties the single one: method partial.
+        # first and ties the single one: method partial. The block bound
+        # (FR-70) runs under the same 3-node budget, so no block's union
+        # fits and it degrades towards the min-cut bound: it must stay
+        # between the exact value and that bound.
         dp = os.path.join(tmp, "partial")
         write_model(dp, {"BE-A": 0.3, **{f"BE-{x}": 0.5 for x in "BCDEF"}},
                     {"GT-TOP": {"or": ["BE-A", "GT-V"]},
@@ -200,13 +212,41 @@ def main() -> int:
             mcub = 1 - 0.7 * 0.75 ** 10
             check(j["lower_bound_method"] == "partial" and j["lower_bound_split"] == 0.3
                   and close(j["probability_lower_bound"], 0.3)
-                  and close(j["probability_upper_bound"], mcub)
+                  and 0.86875 <= j["probability_upper_bound"] <= mcub + 1e-12
                   and j["cut_sets_outside_lower_bound"] == 10
                   and close(cand.get("bonferroni", 0), -2.6375) and close(cand.get("single", 0), 0.3)
                   and j["probability_lower_bound"] <= 0.86875 <= j["probability_upper_bound"],
                   f"--lower-budget 3 on A ∨ 2-of-5: partial 0.3 (split 0.3), Bonferroni −2.6375, "
-                  f"min-cut upper {mcub:.6f} around exact 0.86875 ({j['lower_bound_method']}, "
-                  f"{j['probability_lower_bound']}, {j['probability_upper_bound']}, {cand})")
+                  f"upper between exact 0.86875 and the min-cut bound {mcub:.6f} "
+                  f"({j['lower_bound_method']}, {j['probability_lower_bound']}, "
+                  f"{j['probability_upper_bound']}, {cand})")
+        # FR-70: the same bound over blocks of cut sets. Two groups of three
+        # cut sets over disjoint events: {A,B}, {A,C}, {B,C} with p = 0.2,
+        # and {D,E}, {D,F}, {E,F} with p = 0.3. Each group's union fits a
+        # small BDD, the two together do not. The groups share no event, so
+        # 1 − (1 − P(G1)) x (1 − P(G2)) is the exact value:
+        #   P(at least two of three at 0.2) = 3 x .04 x .8 + .008 = 0.104
+        #   P(at least two of three at 0.3) = 3 x .09 x .7 + .027 = 0.216
+        #   exact = 1 − 0.896 x 0.784 = 0.297536
+        # The min-cut bound over the six cut sets alone gives
+        # 1 − (1−.04)^3 x (1−.09)^3 = 0.333289..., 12% high.
+        db = os.path.join(tmp, "blocks")
+        write_model(db, {**{f"BE-{x}": 0.2 for x in "ABC"}, **{f"BE-{x}": 0.3 for x in "DEF"}},
+                    {"GT-TOP": {"or": ["GT-G1", "GT-G2"]},
+                     "GT-G1": {"atleast": {"k": 2, "of": ["BE-A", "BE-B", "BE-C"]}},
+                     "GT-G2": {"atleast": {"k": 2, "of": ["BE-D", "BE-E", "BE-F"]}}}, "GT-TOP")
+        j = trunc(db, "0", "--upper-budget", "0", "--lower-budget", "4")
+        if j:
+            mc = 1 - (1 - 0.04) ** 3 * (1 - 0.09) ** 3
+            check(j["retained_upper_method"] == "blocks"
+                  and j["retained_upper_blocks"]["blocks"] == 2
+                  and j["retained_upper_blocks"]["exact"] == 2
+                  and close(j["probability_upper_bound"], 0.297536)
+                  and j["probability_upper_bound"] < mc,
+                  f"--lower-budget 4 on two disjoint 2-of-3 groups: the block bound is "
+                  f"1 − (1−0.104)(1−0.216) = 0.297536, the exact value, under the min-cut "
+                  f"bound {mc:.6f} ({j['probability_upper_bound']}, "
+                  f"{j.get('retained_upper_blocks')})")
         for budget in ("0", str(1 << 22)):
             j = trunc(d, "0.005", "--upper-budget", "0", "--lower-budget", budget)
             if j:

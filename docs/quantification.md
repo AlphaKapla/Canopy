@@ -172,14 +172,37 @@ lower bound on the retained union and so on P(top):
   exceed 2 × 10⁸ but never below 20,000;
 * `single` — the most probable retained cut set alone.
 
-The upper bound then uses the better of two bounds on the retained union
+The upper bound then uses the best of three bounds on the retained union
 instead of the lower bound itself: P(inside) + Σ P(outside) (the cut sets
-on the partial BDD exactly, the others summed) and the min-cut upper
+on the partial BDD exactly, the others summed); the min-cut upper
 bound 1 − Π(1 − P(Cᵢ)) over every retained cut set — valid for coherent
 logic with independent events (the cut-set events are increasing, hence
 associated; Esary and Proschan, 1963), computed as −expm1(Σ ln1p(−P(Cᵢ)))
 so that it keeps its accuracy at small probabilities (V&V D-38) — or
-Σ P(Cᵢ) when there are more than 1,000,000. Filtering the lost terms (minimizing them, dropping those
+Σ P(Cᵢ) when there are more than 1,000,000; and the same min-cut bound
+taken over **blocks** of cut sets rather than single ones (FR-70).
+
+Association holds for any family of those increasing events, so
+
+    P(R) = P(∪ⱼ Gⱼ) ≤ 1 − Πⱼ (1 − P(Gⱼ))
+
+for *any* partition of the retained cut sets into blocks G₁…Gₖ. Singleton
+blocks give the bound above exactly; one block gives P(R) itself. So the
+blocks are made as large as the budget allows: each unassigned cut set,
+most probable first, seeds a block that grows breadth first over the
+"shares an event" graph up to 512 cut sets, and the block's own union is
+computed exactly on a BDD within the lower budget (never under 4,096
+nodes, a block being small by construction). A block whose union does not
+fit is halved and its halves combined by the same inequality, down to a
+single cut set or to eight attempts, after which that block falls back to
+the min-cut bound over its members — so the bound degrades to the old one
+rather than failing. What the blocks buy is the overlap between cut sets
+that share events, which the min-cut bound over single cut sets ignores
+entirely: on the synthetic full-scope benchmark the bracket on P(R) goes
+from 2.8% to 0.7% of its value, and the total width from 6.6% to 4.5%,
+for about 15% more time. JSON: `retained_upper_bound`,
+`retained_upper_method` (`exact`, `mincut`, `sum`, `partial` or `blocks`)
+and `retained_upper_blocks`. Filtering the lost terms (minimizing them, dropping those
 containing a retained cut set) only tightens the error bound, so it also
 runs within a work limit (16 × N steps, its operation cache dropped
 at 16.7 million entries to bound memory); when it does not fit, the error

@@ -113,13 +113,19 @@ follows the retained set and the recorded dropped terms; the ZBDD arena
 is not garbage-collected (edf9204 at cut-off 1e-12: 4.6 million retained
 cut sets, 8 GB, about two minutes, where the exact method takes 1.9 s).
 At full scope the bounds are a few percent wide, not exact (FR-56 to
-FR-58: synthetic PSA-shaped trees of about 40,000 basic events and
-21,000 gates at cut-off 1e-8, relative width 0.06–0.08, in 44–50 s and
-under 2.7 GB; 0.04 at cut-off 1e-9). Two things remain. The retained
-union does not fit a BDD, so it is bracketed by the degree-2 Bonferroni
-bound below and the min-cut bound above, about 3% apart at that size
-whatever the cut-off; closing that needs the union itself (a
-decomposition into independent modules) or a higher-degree bound. And
+FR-58, FR-70: synthetic PSA-shaped trees of about 40,000 basic events and
+21,000 gates at cut-off 1e-8, relative width about 0.045, in 50–60 s and
+under 2.7 GB). What remains is almost all the error bound. The retained
+union still does not fit a BDD and is bracketed by the degree-2
+Bonferroni bound below and, since FR-70, the min-cut bound over blocks of
+cut sets above — 0.7% apart at that size, against 2.8% with the min-cut
+bound over single cut sets. Measured on the way, and not worth
+building: the retained set does split into variable-disjoint components
+(31 at full scope), but one holds 95% of the probability, so combining
+components by independence gains nothing; and the Hunter–Worsley
+spanning-tree bound is tighter than the min-cut bound at 1,000 and 5,000
+events but not at 40,000, and is subsumed by the block bound. The last
+0.7% needs the union itself. And
 the error bound still over-counts: lost terms are multiplied through an
 AND gate only by operands with at most 16 cut sets and nothing lost, a
 dropped block falls back to its covering side when its pairs do not fit
