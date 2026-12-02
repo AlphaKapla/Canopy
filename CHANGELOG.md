@@ -6,6 +6,19 @@ FR-*/NFR-* and anomaly IDs D-*/F-* below refer to that report).
 
 ## Unreleased
 
+- SAPHIRE fault trees import and export (FR-71). `ci/import_saphire.py`
+  reads a MAR-D export's `.FTL`, `.BEI`, `.BED`, `.GTD`, `.FTD` and
+  `.FAD`; calculation types 1, 3, 5 and 7 land on the Canopy failure
+  models with the same closed forms, T and F on house events, and the
+  uncertainty codes L, B, G and U on lognormal, beta, gamma and uniform
+  with the parameters MAR-D's single value implies. Every other MAR-D
+  file — event trees, sequences, end states, change sets, recovery
+  rules — refuses the import by name rather than being dropped.
+  `ci/export_saphire.py` writes the six files back, and the round trip is
+  a fixed point after one cycle. Built from the published layouts and
+  tested on fixtures written from them: no file has come out of SAPHIRE
+  yet, and `docs/saphire-import.md` says so.
+
 - Narrower truncated bounds at full scope (FR-70). The upper bound on the
   retained cut-set union is now the min-cut bound over *blocks* of cut
   sets whose own unions are computed exactly, instead of over single cut

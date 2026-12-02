@@ -200,6 +200,24 @@ forks are refused. Every bundled SCRAM input must import or be
 refused with a message (the imported set is pinned in
 `ci/fixtures/scram-suite-reference.json`; update it deliberately).
 
+### Import a SAPHIRE model from its MAR-D export (docs/saphire-import.md)
+```bash
+python ci/import_saphire.py <mard-dir|files...> out-model   # fault trees + basic events
+python ci/export_saphire.py model out-dir [--project NAME]  # the six files back
+python ci/test_import_saphire.py     # hand fixtures, the round trip, every refusal
+```
+Reads .FTL/.BEI/.BED/.GTD/.FTD/.FAD; **refuses** every other MAR-D file
+(event trees, sequences, end states, change sets, recovery rules,
+compound events) rather than dropping that logic. Calculation types
+1/3/5/7 land on probability / rate-mission / rate-repair /
+rate-periodic-test (the same closed forms), T and F on house events;
+V, C, I, S, E, G, H and the v6 codes are refused. Distributions L/B/G/U
+map to lognormal/beta/gamma/uniform, the MAR-D value being the mean; for
+types 3/5/7 the distribution goes on the **rate** (stated assumption,
+docs/saphire-import.md). Built from the published layouts
+(NUREG/CR-6952 Vol. 7 App. B), **never run against a real SAPHIRE
+export** — say so wherever it is described.
+
 ### Import a RiskSpectrum model and cross-check it (docs/riskspectrum-import.md)
 ```bash
 python ci/extract_riskspectrum_sql.py my-mapping.yaml rs-export.json   # or Macro/Excel -> CSV dir
@@ -288,6 +306,9 @@ Four jobs: `validate` (schema + lint), `toolchains` (Rust 1.75 vs stable bit ide
   on demand: `gh workflow run crosscheck.yml -f cases=100 -f aralia=false`
 - `property_test.py` — randomized model generation + Python truth-table oracle; checks exact probability, cut sets, Birnbaum importance, consequence-level importance (F(x=1)/F(x=0) per end state), partition property (Σ P(sequence) = 1), and CCF expansion end-to-end
 - `benchmark_mef.py` — Aralia/MEF benchmark runner
+- `import_saphire.py` / `export_saphire.py` — SAPHIRE MAR-D ASCII round trip
+  (fault trees and basic events; tests: `test_import_saphire.py`,
+  64 checks incl. the fixed-point round trip and 30 refusals)
 - `import_riskspectrum.py` / `extract_riskspectrum_sql.py` / `crosscheck_rs.py` —
   RiskSpectrum table export → Canopy model, mapping-driven DB extractor, and
   by-id cross-check against RiskSpectrum results (tests:
@@ -570,7 +591,10 @@ Four jobs: `validate` (schema + lint), `toolchains` (Rust 1.75 vs stable bit ide
    rejected, see V&V §5.11); remaining: automatic
    exact/truncated selection (an open decision), a per-tree
    exact/truncated mix.
-5. ~~MEF event-tree/CCF import~~ — done (FR-51: split fractions, named
+5. ~~SAPHIRE fault-tree import~~ — done (FR-71, MAR-D in and out, round
+   trip a fixed point; event trees, sequences and end states refused, not
+   dropped; never run against a real export). CAFTA: not started.
+   ~~MEF event-tree/CCF import~~ — done (FR-51: split fractions, named
    branches, links, scoping, expressions; SCRAM suite regression);
    ~~distributions as uncertainty~~ — done (FR-52); remaining:
    components, MGL/phi groups, normal/histogram distributions, GLM/

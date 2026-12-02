@@ -186,6 +186,7 @@ jobs:
           python ci/test_viz_diff.py
           python ci/test_expand.py
           python ci/test_import_riskspectrum.py
+          python ci/test_import_saphire.py
           python ci/test_generate_fault_tree.py
           python ci/test_failure_models.py
 
