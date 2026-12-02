@@ -2032,6 +2032,7 @@ def reorder_invariant(engine, d, target, problems, tag=""):
 TRUNC_STATS = {"trees": 0, "runs": 0, "dropped": 0, "gap": 0, "refused": 0,
                "tighter": 0, "methods": {}, "relative": 0, "relative_dropping": 0,
                "budget_runs": 0, "lower_methods": {}, "unfiltered": 0, "candidates": {},
+               "retained_upper": {}, "blocks": 0, "blocks_exact": 0,
                "cover_runs": 0, "cover_tighter": 0, "cover_looser": 0, "small_lost_runs": 0}
 # lost-term budgets (nodes) for the FR-58 runs, taken in turn
 LOST_BUDGETS = (1, 3, 10, 40)
@@ -2216,6 +2217,30 @@ def run_truncation_stage(m, o, engine, d, top, noncoh, p_oracle, problems):
                     if ebb < eb - 1e-15 or (jb["truncation_error_filtered"]
                                              and not close(ebb, eb)):
                         problems.append(f"{btag}: error bound {ebb} vs filtered {eb}")
+                    # FR-70: the upper bound on the retained union itself.
+                    # It must contain that union and never be looser than
+                    # the min-cut bound over single cut sets, whatever the
+                    # blocks turned out to be.
+                    um = jb["retained_upper_method"]
+                    TRUNC_STATS["retained_upper"][um] = \
+                        TRUNC_STATS["retained_upper"].get(um, 0) + 1
+                    ru = jb["retained_upper_bound"]
+                    # without cancellation, as the engine computes it: at
+                    # these probabilities 1 − Π(1 − p) loses the leading
+                    # digits and can land below the union it bounds
+                    # (V&V D-38, D-48)
+                    mincut = (1.0 if any(pm[c] >= 1.0 for c in want)
+                              else -math.expm1(math.fsum(math.log1p(-pm[c]) for c in want)))
+                    if not (p_union - slack_b <= ru <= mincut + slack_b):
+                        problems.append(f"{btag}: upper bound on the retained union {ru} "
+                                        f"({um}) outside [{p_union}, min-cut {mincut}]")
+                    if um == "blocks":
+                        nb = jb["retained_upper_blocks"]
+                        TRUNC_STATS["blocks"] += nb["blocks"]
+                        TRUNC_STATS["blocks_exact"] += nb["exact"]
+                        if not 0 < nb["exact"] <= nb["blocks"] < jb["retained_cut_sets"]:
+                            problems.append(f"{btag}: {nb} blocks for "
+                                            f"{jb['retained_cut_sets']} cut sets")
             # FR-58: the same run on covering terms only (--lost-budget 0,
             # the lost terms before FR-58) and with a lost-term budget of a
             # few nodes (`LOST_BUDGETS` in turn: spent part-way). Same
@@ -2953,7 +2978,9 @@ def main():
           f"the sum bound in {t['tighter']} runs (methods {dict(sorted(t['methods'].items()))}); "
           f"{t['relative']} relative cut-off runs ({t['relative_dropping']} dropping cut sets); "
           f"{t['budget_runs']} lower-budget runs (lower bounds "
-          f"{dict(sorted(t['lower_methods'].items()))}, candidates checked "
+          f"{dict(sorted(t['lower_methods'].items()))}, upper bounds on the retained union "
+          f"{dict(sorted(t['retained_upper'].items()))} with {t['blocks']} blocks, "
+          f"{t['blocks_exact']} of them exact, candidates checked "
           f"{dict(sorted(t['candidates'].items()))}, {t['unfiltered']} with an unfiltered "
           f"error bound); {t['cover_runs']} runs against covering terms only "
           f"(--lost-budget 0): error bound smaller in {t['cover_tighter']}, larger in "

@@ -1304,6 +1304,13 @@ struct TruncBounds {
     /// cut set alone): the largest of those computed.
     lower_method: &'static str,
     lower_split: Option<f64>,
+    /// The upper bound on the retained union itself (P(top) <= it +
+    /// `error`, before FR-46's tightening), how it was obtained (FR-70:
+    /// "exact", "mincut", "sum", "partial" or "blocks") and, for "blocks",
+    /// the blocks used and those whose union was exact.
+    retained_upper: f64,
+    retained_upper_method: &'static str,
+    retained_blocks: (usize, usize),
     /// Retained cut sets left out of the lower bound's BDD.
     left_out: f64,
     /// Every lower bound computed when the union did not fit (FR-56).
@@ -1326,6 +1333,27 @@ const BOUND_CUT_SETS: usize = 1_000_000;
 const PAIR_WORK: f64 = 2.0e8;
 const BOUND_MIN_CUT_SETS: usize = 20_000;
 
+/// Blocks of retained cut sets for the upper bound of FR-70. A block is
+/// grown over the "shares an event" graph until it holds this many cut
+/// sets; its own union is then computed exactly on a BDD, which is what
+/// the min-cut bound cannot do for the whole set. Measured on the
+/// synthetic full-scope benchmark (V&V §5.11): 1,024 keeps every block's
+/// BDD well inside the lower budget and takes the bracket on P(R) from
+/// 2.8% to 0.2% of its value.
+const BLOCK_CUT_SETS: usize = 512;
+
+/// A cap on the BDD attempts the block bound may make: a block whose
+/// union does not fit the budget is halved and tried again, so a
+/// pathological set could otherwise cost 2^9 attempts per block.
+const BLOCK_ATTEMPTS: usize = 8;
+
+/// A block's BDD is built within the lower budget, but never within less
+/// than this: a block holds at most `BLOCK_CUT_SETS` cut sets, so its BDD
+/// is small by construction (a few tens of kilobytes here), and a user who
+/// sets a tiny `--lower-budget` to force the fallback path should still
+/// get the better upper bound.
+const BLOCK_MIN_BUDGET: usize = 4096;
+
 /// Bounds on P(R), the probability of the retained union (FR-34, FR-56).
 struct Lower {
     bdd: Bdd,
@@ -1338,6 +1366,15 @@ struct Lower {
     p: f64,
     /// Upper bound on P(R): p itself when exact.
     upper: f64,
+    /// How that upper bound was obtained: "exact" (the union fits),
+    /// "mincut" (Esary-Proschan over single cut sets), "sum" (Σ P when
+    /// the cut sets could not all be listed), "partial" (the cut sets on
+    /// the lower bound's BDD plus Σ P of the others) or "blocks"
+    /// (Esary-Proschan over blocks whose unions are exact, FR-70).
+    upper_method: &'static str,
+    /// Blocks the FR-70 bound used, and how many of their unions were
+    /// exact; (0, 0) when it did not run.
+    blocks: (usize, usize),
     method: &'static str,
     split: Option<f64>,
     /// Every lower bound computed when the union did not fit: (method,
@@ -1480,7 +1517,8 @@ impl<'m> Truncator<'m> {
         if let Some(r) = zbdd_to_bdd_within(&self.z, set, &mut bdd, &mut memo, budget) {
             let p = bdd.probability(r, p_be);
             return Lower { bdd, memo, inside: set, outside: zbdd::EMPTY, p, upper: p,
-                           method: "exact", split: None, candidates: Vec::new() };
+                           upper_method: "exact", blocks: (0, 0), method: "exact",
+                           split: None, candidates: Vec::new() };
         }
         drop(bdd);
         // partial: start afresh (the attempt's nodes would count against
@@ -1522,15 +1560,33 @@ impl<'m> Truncator<'m> {
         cuts.sort();
         let probs: Vec<f64> = cuts.iter()
             .map(|cs| cs.iter().fold(1.0, |a, &v| a * p_be[v as usize])).collect();
-        let mut upper = if all_listed {
-            min_cut_upper(&probs)
+        let (mut upper, mut upper_method) = if all_listed {
+            (min_cut_upper(&probs), "mincut")
         } else {
-            self.z.sum_prob(set, self.w.p())
+            (self.z.sum_prob(set, self.w.p()), "sum")
         };
+        // FR-70: the same bound over blocks of cut sets instead of single
+        // ones. Σ P over the cut sets that could not be listed covers them.
+        let unlisted = if all_listed { 0.0 }
+                       else { (self.z.sum_prob(set, self.w.p())
+                               - probs.iter().fold(0.0, |a, p| a + p)).max(0.0) };
+        let mut blocks = (0, 0);
+        if let Some((b, made)) = self.block_upper(&cuts, &probs, p_be,
+                                                  budget.max(BLOCK_MIN_BUDGET)) {
+            blocks = made;
+            if (b + unlisted).min(1.0) < upper {
+                upper = (b + unlisted).min(1.0);
+                upper_method = "blocks";
+            }
+        }
         let mut candidates = Vec::new();
         let (inside, outside, mut p, mut method, split) = match part {
             Some((hi, lo, pp, c)) => {
-                upper = upper.min(pp + self.z.sum_prob(lo, self.w.p()));
+                let partial = pp + self.z.sum_prob(lo, self.w.p());
+                if partial < upper {
+                    upper = partial;
+                    upper_method = "partial";
+                }
                 candidates.push(("partial", pp, Some(c)));
                 (hi, lo, pp, "partial", Some(c))
             }
@@ -1546,8 +1602,141 @@ impl<'m> Truncator<'m> {
         }
         let (bdd, memo) = if inside == zbdd::EMPTY { (Bdd::new(), HashMap::new()) }
                           else { (pbdd, pmemo) };
-        Lower { bdd, memo, inside, outside, p, upper: upper.max(p), method,
-                split: (method == "partial").then_some(split).flatten(), candidates }
+        Lower { bdd, memo, inside, outside, p, upper: upper.max(p), upper_method, blocks,
+                method, split: (method == "partial").then_some(split).flatten(), candidates }
+    }
+
+    /// FR-70: the min-cut upper bound taken over BLOCKS of cut sets.
+    ///
+    /// A cut set's indicator is an increasing function of independent
+    /// basic events, so any family of them is associated (Esary, Proschan
+    /// and Walkup 1967): P(∩ Ḡ_j) >= Π P(Ḡ_j), hence
+    ///
+    ///     P(R) = P(∪_j G_j) <= 1 − Π_j (1 − P(G_j))
+    ///
+    /// for ANY partition of the retained cut sets into blocks G_j — not
+    /// only for independent ones. Singleton blocks give the min-cut bound
+    /// (Esary and Proschan 1963) exactly; one block gives P(R) itself. So
+    /// the bound is as tight as the budget allows: blocks are grown over
+    /// the "shares an event" graph, most probable cut set first, up to
+    /// `BLOCK_CUT_SETS`, and each block's own union is computed exactly on
+    /// a BDD within `budget`. A block whose union does not fit is halved
+    /// and its halves combined by the same inequality, down to a single
+    /// cut set (exact) or to `BLOCK_ATTEMPTS` failures, after which the
+    /// block falls back to the min-cut bound over its members. The blocks
+    /// are combined by `min_cut_upper` itself — the bound IS the min-cut
+    /// bound, over blocks instead of single cut sets — which keeps the
+    /// non-cancelling arithmetic of D-38 (V&V D-48: 1 − Π(1 − P_j)
+    /// computed directly loses the leading digits of a small result).
+    ///
+    /// None when nothing can be gained (fewer than two cut sets, or every
+    /// block a singleton). Returns the bound and (blocks, blocks whose
+    /// union was exact).
+    fn block_upper(&mut self, cuts: &[Vec<u32>], probs: &[f64], p_be: &[f64],
+                   budget: usize) -> Option<(f64, (usize, usize))> {
+        let n = cuts.len();
+        if n < 2 {
+            return None;
+        }
+        let mut by_var: HashMap<u32, Vec<u32>> = HashMap::new();
+        for (i, cs) in cuts.iter().enumerate() {
+            for &v in cs {
+                by_var.entry(v).or_default().push(i as u32);
+            }
+        }
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        order.sort_by(|&a, &b| probs[b as usize].total_cmp(&probs[a as usize]));
+        let mut block_of = vec![u32::MAX; n];
+        let mut blocks: Vec<Vec<u32>> = Vec::new();
+        for &s in &order {
+            if block_of[s as usize] != u32::MAX {
+                continue;
+            }
+            let b = blocks.len() as u32;
+            block_of[s as usize] = b;
+            let mut members = vec![s];
+            let mut head = 0;
+            // breadth first over the cut sets sharing an event with one
+            // already in the block
+            'grow: while head < members.len() {
+                let x = members[head];
+                head += 1;
+                for &v in &cuts[x as usize] {
+                    for &y in by_var.get(&v).map_or(&[][..], |w| w.as_slice()) {
+                        if block_of[y as usize] == u32::MAX {
+                            block_of[y as usize] = b;
+                            members.push(y);
+                            if members.len() >= BLOCK_CUT_SETS {
+                                break 'grow;
+                            }
+                        }
+                    }
+                }
+            }
+            blocks.push(members);
+        }
+        if blocks.len() == n {
+            return None;              // nothing shares an event: the min-cut bound
+        }
+        // the bound is the min-cut bound over the blocks' probabilities,
+        // through the same non-cancelling arithmetic (V&V D-38, D-48)
+        let mut block_p = Vec::with_capacity(blocks.len());
+        let mut exact = 0;
+        for i in 0..blocks.len() {
+            let members = std::mem::take(&mut blocks[i]);
+            let mut attempts = BLOCK_ATTEMPTS;
+            block_p.push(self.block_probability(cuts, probs, p_be, &members, budget,
+                                                &mut attempts, &mut exact));
+            blocks[i] = members;
+        }
+        // outward by a few ulps: the bound must stay above the union it
+        // bounds even where the blocks reproduce it exactly (V&V D-48)
+        Some(((min_cut_upper(&block_p) * (1.0 + 8.0 * f64::EPSILON)).min(1.0),
+              (blocks.len(), exact)))
+    }
+
+    /// The probability of one block's union: exact on a BDD within
+    /// `budget`, else the same bound over its two halves, else (out of
+    /// attempts) the min-cut bound over its members.
+    fn block_probability(&mut self, cuts: &[Vec<u32>], probs: &[f64], p_be: &[f64],
+                         members: &[u32], budget: usize, attempts: &mut usize,
+                         exact: &mut usize) -> f64 {
+        if members.len() == 1 {
+            *exact += 1;
+            return probs[members[0] as usize];
+        }
+        if *attempts > 0 {
+            *attempts -= 1;
+            let set = self.zbdd_of(cuts, members);
+            let mut bdd = Bdd::new();
+            let mut memo = HashMap::new();
+            if let Some(r) = zbdd_to_bdd_within(&self.z, set, &mut bdd, &mut memo, budget) {
+                *exact += 1;
+                return bdd.probability(r, p_be);
+            }
+            let (a, b) = members.split_at(members.len() / 2);
+            let pa = self.block_probability(cuts, probs, p_be, a, budget, attempts, exact);
+            let pb = self.block_probability(cuts, probs, p_be, b, budget, attempts, exact);
+            return (min_cut_upper(&[pa, pb]) * (1.0 + 8.0 * f64::EPSILON)).min(1.0);
+        }
+        min_cut_upper(&members.iter().map(|&i| probs[i as usize]).collect::<Vec<_>>())
+    }
+
+    /// The ZBDD of the products `members` names. `cuts` holds basic-event
+    /// variables, ascending (as `lower` sorts them); ZBDD variable 2v is
+    /// basic-event variable v, and a literal must precede every variable
+    /// of the set it is attached to, so the product is built from its last
+    /// variable back.
+    fn zbdd_of(&mut self, cuts: &[Vec<u32>], members: &[u32]) -> u32 {
+        let mut set = zbdd::EMPTY;
+        for &i in members {
+            let mut p = zbdd::BASE;
+            for &v in cuts[i as usize].iter().rev() {
+                p = self.z.attach(2 * v, p);
+            }
+            set = self.z.union(set, p);
+        }
+        set
     }
 
     /// Error bound: Σ P over the lost terms, after dropping every term that
@@ -1569,6 +1758,7 @@ impl<'m> Truncator<'m> {
         let error = self.z.sum_prob(lost, self.w.p());
         let p_be: Vec<f64> = self.be_of_var.iter().map(|b| self.model.be_prob[b]).collect();
         let Lower { mut bdd, mut memo, inside, outside, p: lower, upper: upper_r,
+                    upper_method: retained_upper_method, blocks: retained_blocks,
                     method: lower_method, split: lower_split, candidates: lower_candidates }
             = self.lower(set, &p_be);
         let left_out = self.z.sum_prob(outside, self.w.p());
@@ -1614,7 +1804,8 @@ impl<'m> Truncator<'m> {
         }
         TruncBounds { lower, upper, error, bdd_nodes: bdd.node_count(), method, split,
                       lower_method, lower_split, left_out: self.z.count(outside),
-                      lower_candidates, error_filtered }
+                      lower_candidates, error_filtered, retained_upper: upper_r,
+                      retained_upper_method, retained_blocks }
     }
 }
 
@@ -1721,6 +1912,9 @@ fn truncated_fault_tree<'m>(model: &'m Model, ft_id: &str, cutoff: f64, order: O
     let (method, split) = (b.method, b.split);
     let (lower_method, lower_split, left_out) = (b.lower_method, b.lower_split, b.left_out);
     let error_filtered = b.error_filtered;
+    let retained_upper_method = b.retained_upper_method;
+    let retained_blocks = b.retained_blocks;
+    let retained_upper = b.retained_upper;
     let lower_candidates: Vec<serde_json::Value> = b.lower_candidates.iter()
         .map(|(m, v, s)| json!({"method": m, "value": v, "split": s})).collect();
     let n_cuts = tr.z.count(set);
@@ -1757,6 +1951,11 @@ fn truncated_fault_tree<'m>(model: &'m Model, ft_id: &str, cutoff: f64, order: O
             "cut_sets_outside_lower_bound": left_out,
             "truncation_error_filtered": error_filtered,
             "lower_bound_candidates": lower_candidates,
+            "retained_upper_bound": retained_upper,
+            "retained_upper_method": retained_upper_method,
+            "retained_upper_blocks": if retained_upper_method == "blocks"
+                { json!({"blocks": retained_blocks.0, "exact": retained_blocks.1}) }
+                else { json!(null) },
             "retained_cut_sets": n_cuts,
             "rare_event_sum": rare,
             "bdd_nodes": bdd_nodes,
@@ -1796,6 +1995,14 @@ fn truncated_fault_tree<'m>(model: &'m Model, ft_id: &str, cutoff: f64, order: O
                                   does not fit the lower budget;"),
         _ => println!("                  (lower: the most probable cut set alone — the \
                        retained union does not fit the lower budget;"),
+    }
+    if retained_upper_method == "blocks" {
+        println!("                   upper on that union: 1 − Π(1 − P(block)) over \
+                  {} blocks of retained cut sets, {} of them exact (FR-70);",
+                 retained_blocks.0, retained_blocks.1);
+    } else if retained_upper_method == "mincut" {
+        println!("                   upper on that union: the min-cut bound over single \
+                  cut sets;");
     }
     match method {
         "hybrid" | "union" => println!(

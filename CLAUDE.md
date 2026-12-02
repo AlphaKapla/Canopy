@@ -166,7 +166,9 @@ python ci/test_truncation.py     # hand-computed bounds + every refusal
 # --lost-budget N (default 8388608; 0 = covering terms only): dropped products
 # kept exactly and lost terms multiplied through AND gates (FR-58)
 # --lower-budget N (default 4194304; 0 unlimited): retained union's BDD and
-# lost-term filtering within budget, else Bonferroni / partial / single (FR-56)
+# lost-term filtering within budget, else Bonferroni / partial / single (FR-56);
+# the upper bound on that union is then the min-cut bound over blocks of
+# cut sets whose own unions are exact (FR-70, retained_upper_* in the JSON)
 ```
 
 ### Synthetic full-scope benchmark (v0.3 exit; on demand, needs only the engine)
@@ -409,6 +411,18 @@ Four jobs: `validate` (schema + lint), `toolchains` (Rust 1.75 vs stable bit ide
   min-cut upper, unfiltered error sum). Never add an unbudgeted
   ZBDD→BDD conversion or ZBDD set operation on the bounds path; a fallback
   must stay a valid bound, not an estimate.
+- **The min-cut upper bound is taken over blocks** (FR-70,
+  `Truncator::block_upper`): cut-set indicators are increasing functions
+  of independent events, hence associated, so
+  P(∪ Gⱼ) ≤ 1 − Π(1 − P(Gⱼ)) holds for ANY partition into blocks —
+  singletons give the old bound, one block gives P(R). Blocks grow over
+  the "shares an event" graph (index by event; never materialise the
+  edges: 8.8M pairs at full scope) to 512 cut sets, each union exact on
+  its own BDD within the lower budget but never under 4,096 nodes; a
+  block that does not fit is halved, then falls back to min-cut after 8
+  attempts. Combine blocks with `min_cut_upper` itself and round outward
+  — 1 − Π(1 − P) computed directly loses the leading digits of a small
+  result and lands *below* the union (V&V D-38, D-48).
 - **Lost terms may be multiplied only by complete operands** (FR-58): a
   lost term of an AND operand (or of a partial product) is multiplied by
   another operand's cut sets only if that operand lost nothing (its
@@ -550,7 +564,10 @@ Four jobs: `validate` (schema + lint), `toolchains` (Rust 1.75 vs stable bit ide
    terms on a budgeted BDD; nus9601 still not narrowed); ~~relative
    cut-off~~ for fault trees (FR-47, `--truncated-relative R`);
    ~~relative cut-off for event trees~~ (FR-65, in quantify.py: per-tree
-   cut-off R × L / f_t); remaining: automatic
+   cut-off R × L / f_t); ~~narrower bounds on the retained union~~ —
+   done (FR-70, min-cut over blocks: full-scope width 6.6% → 4.5%, what
+   remains is the error bound; components and Hunter–Worsley measured and
+   rejected, see V&V §5.11); remaining: automatic
    exact/truncated selection (an open decision), a per-tree
    exact/truncated mix.
 5. ~~MEF event-tree/CCF import~~ — done (FR-51: split fractions, named
