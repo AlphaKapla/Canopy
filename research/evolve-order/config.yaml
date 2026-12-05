@@ -1,0 +1,45 @@
+# OpenEvolve configuration for evolving the operand-ordering heuristic.
+# Starting point only: check key names against the OpenEvolve version you
+# install (github.com/codelion/openevolve); they have changed between
+# releases.
+max_iterations: 200
+random_seed: 20260708
+
+llm:
+  # Any OpenAI-compatible endpoint. Put the key in OPENAI_API_KEY (or the
+  # variable your endpoint expects), never in this file.
+  api_base: "https://api.anthropic.com/v1/"
+  models:
+    - name: "claude-sonnet-5-5"   # many cheap proposals
+      weight: 0.8
+    - name: "claude-opus-5-5"     # fewer, deeper ones
+      weight: 0.2
+  temperature: 0.7
+  max_tokens: 8000
+
+prompt:
+  system_message: |
+    You improve a Python heuristic that orders the operands of fault-tree
+    gates before a BDD engine compiles them. The engine numbers basic
+    events in depth-first discovery order and folds operands in the order
+    given, so operand order sets both the BDD variable order and the
+    construction order. The goal is the smallest BDDs across many
+    industrial fault trees (score = 1 / geometric mean of node-count
+    ratios against the default order). Ideas known to matter: keeping
+    events that share gates close together, placing shared subtrees
+    early, subtree size and depth, the number of times an event or gate
+    is referenced, and avoiding large regressions on any single tree.
+    The function must be deterministic, must return permutations of each
+    node's own operands, and must run in seconds on trees of a few
+    thousand gates (iterate, do not recurse without a memo).
+
+database:
+  population_size: 200
+  num_islands: 4
+
+evaluator:
+  timeout: 1800          # one evaluation = 22 trees, ~20-60 s on a laptop
+  parallel_evaluations: 2
+
+diff_based_evolution: true
+max_code_length: 20000
